@@ -4,13 +4,15 @@ import json
 import time
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import quote
+from urllib.parse import quote_plus, urlparse
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
+STATE_FILE = "state.json"
+
 STORES = [
-    "nike.com/it",
+    "nike.com",
     "travisscott.com",
     "oneblockdown.it",
     "slamjam.com",
@@ -29,27 +31,35 @@ STORES = [
     "oqium.com",
     "back-door.it",
     "kith.com",
+    "nakedcph.com",
+    "43einhalb.com",
 ]
 
 BLOCKED = [
-    "stockx", "goat.com", "klekt", "flight club",
-    "stadium goods", "alias.org", "ebay.", "vinted",
-    "grailed", "marketplace", "resell"
+    "stockx", "goat.com", "klekt", "flightclub",
+    "stadiumgoods", "alias.org", "ebay.", "vinted",
+    "grailed", "depop", "resell", "marketplace",
 ]
 
-STATE_FILE = "state.json"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
 }
 
-def send_telegram(message):
+SEARCH_TERMS = [
+    '"Travis Scott" "Jordan 1 High"',
+    '"Travis Scott" "Jordan 1 Low"',
+    '"Cactus Jack" "Air Jordan 1"',
+    '"Travis Scott" "Air Jordan 1"',
+]
+
+def telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    response = requests.post(
+    r = requests.post(
         url,
-        data={"chat_id": CHAT_ID, "text": message, "disable_web_page_preview": False},
+        data={"chat_id": CHAT_ID, "text": message},
         timeout=20
     )
-    response.raise_for_status()
+    r.raise_for_status()
 
 def load_state():
     try:
@@ -62,69 +72,89 @@ def save_state(seen):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(sorted(seen), f, indent=2)
 
-def search_store(domain):
-    query = f'site:{domain} ("Travis Scott" OR "Cactus Jack") ("Jordan 1" OR "Air Jordan 1")'
-    url = "https://www.bing.com/search?q=" + quote(query)
+def search_bing(store, term):
+    query = f"site:{store} {term} (buy OR shop OR release OR raffle OR available)"
+    url = "https://www.bing.com/search?q=" + quote_plus(query)
+
     response = requests.get(url, headers=HEADERS, timeout=25)
     response.raise_for_status()
 
     soup = BeautifulSoup(response.text, "html.parser")
-    results = []
+    found = []
 
-    for item in soup.select("li.b_algo"):
-        link = item.select_one("h2 a")
+    for result in soup.select("li.b_algo"):
+        link = result.select_one("h2 a")
         if not link:
             continue
 
         title = link.get_text(" ", strip=True)
         href = link.get("href", "")
-        snippet = item.get_text(" ", strip=True)
-        combined = f"{title} {href} {snippet}".lower()
+        snippet = result.get_text(" ", strip=True)
+        text = f"{title} {href} {snippet}".lower()
 
         if not href.startswith("http"):
             continue
-        if any(word in combined for word in BLOCKED):
-            continue
-        if not any(word in combined for word in ["travis", "cactus jack"]):
-            continue
-        if not any(word in combined for word in ["jordan 1", "jordan 1 high", "jordan 1 low", "air jordan 1"]):
+
+        if any(word in text for word in BLOCKED):
             continue
 
-        results.append((title, href))
+        if not any(word in text for word in ["travis", "cactus jack"]):
+            continue
 
-    return results
+        if not any(word in text for word in ["jordan 1", "air jordan 1"]):
+            continue
+
+        # Scarta pagine chiaramente editoriali o informative
+        excluded = [
+            "news", "blog", "review", "history",
+            "release date", "rumor", "rumour"
+        ]
+        if any(word in text for word in excluded):
+            continue
+
+        found.append((title, href))
+
+    return found
 
 def main():
     seen = load_state()
-    new_seen = set(seen)
+    updated = set(seen)
     alerts = []
 
     for store in STORES:
-        try:
-            for title, link in search_store(store):
-                if link not in seen:
-                    alerts.append((store, title, link))
-                    new_seen.add(link)
-            time.sleep(2)
-        except Exception as error:
-            print(f"Errore su {store}: {error}")
+        for term in SEARCH_TERMS:
+            try:
+                results = search_bing(store, term)
+
+                for title, link in results:
+                    if link not in seen:
+                        alerts.append((store, title, link))
+                        updated.add(link)
+
+                print(f"Controllato: {store} - {term}")
+                time.sleep(2)
+
+            except Exception as error:
+                print(f"Errore {store}: {error}")
 
     for store, title, link in alerts:
         message = (
-            "👟 POSSIBILE OCCASIONE RETAIL – TRAVIS SCOTT JORDAN 1\n\n"
+            "👟 POSSIBILE RETAIL TRAVIS SCOTT x JORDAN 1\n\n"
             f"Negozio: {store}\n"
-            f"Risultato: {title}\n"
+            f"Prodotto: {title}\n\n"
             f"{link}\n\n"
-            "⚠️ Verifica manualmente prezzo retail, taglie e disponibilità."
+            "Controlla prezzo, venditore e taglie sul sito ufficiale."
         )
+
         try:
-            send_telegram(message)
-            print(f"Avviso inviato: {link}")
+            telegram(message)
+            print(f"Telegram inviato: {link}")
         except Exception as error:
             print(f"Errore Telegram: {error}")
 
-    save_state(new_seen)
+    save_state(updated)
     print(f"Controllo terminato. Nuovi risultati: {len(alerts)}")
 
 if __name__ == "__main__":
     main()
+
